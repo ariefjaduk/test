@@ -295,7 +295,7 @@ function showGpsWarn(on, scroll) {
   if (on) {
     $('gpswarnInfo').textContent = meta.info || '';
     $('gpswarnTip').textContent = lastFromCam
-      ? 'Foto dari kamera lewat browser sering kehilangan lokasi. Pastikan di aplikasi Kamera HP opsi "Tag lokasi / Simpan lokasi" aktif dan izin Lokasi untuk aplikasi Kamera diizinkan. Di iPhone, Safari biasanya menghapus lokasi foto.'
+      ? 'Foto dari kamera lewat browser sering kehilangan lokasi. Pastikan di aplikasi Kamera HP opsi "Tag lokasi / Simpan lokasi" aktif dan izin Lokasi untuk aplikasi Kamera diizinkan. Di iPhone, Safari/Chrome biasanya menghapus lokasi foto; izinkan Lokasi untuk Chrome (Pengaturan iPhone) dan situs ini agar lokasi perangkat dipakai saat foto diambil.'
       : '';
   }
   $('gpswarn').style.display = on ? 'block' : 'none';
@@ -323,17 +323,43 @@ const isMobile = (window.matchMedia && matchMedia('(pointer: coarse)').matches) 
   /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
   (navigator.maxTouchPoints > 1 && /Mac/i.test(navigator.platform));
 if (isMobile) $('btnCam').hidden = false;
-$('btnCam').onclick = () => { $('cam').value = ''; $('cam').click(); };
+// Fix GPS perangkat diminta saat tombol kamera ditekan (iOS membuang GPS dari foto yang diserahkan ke web).
+let camFix = null, camFixPromise = null;
+function requestCamFix() {
+  camFix = null;
+  if (!navigator.geolocation) { camFixPromise = Promise.resolve(null); return; }
+  camFixPromise = new Promise(res => {
+    navigator.geolocation.getCurrentPosition(
+      p => { camFix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() }; res(camFix); },
+      e => { log('\u26a0\ufe0f Lokasi perangkat tidak didapat (' + (e && e.message ? e.message : 'ditolak/timeout') + ').'); res(null); },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  });
+}
+// requestCamFix() dipanggil tanpa await agar cam.click() tetap berada dalam sentuhan pengguna (syarat iOS).
+$('btnCam').onclick = () => { requestCamFix(); $('cam').value = ''; $('cam').click(); };
 $('cam').onchange = e => { const f = e.target.files[0]; if (f) loadPhoto(f, true); };
 
 // Foto dari kamera browser kadang tanpa tanggal EXIF: pakai jam perangkat (waktu pengambilan foto).
-// Koordinat HANYA dari EXIF foto atau dari "Pilih di peta" (tidak diambil dari GPS perangkat).
+// Koordinat: dari EXIF foto; bila tidak ada, untuk foto kamera dipakai GPS perangkat saat tombol kamera ditekan; atau "Pilih di peta".
 async function fillFromDevice() {
   if (meta.dt == null) {
     const n = new Date(), p = v => String(v).padStart(2, '0');
     $('date').value = n.getFullYear() + '-' + p(n.getMonth() + 1) + '-' + p(n.getDate());
     $('time').value = p(n.getHours()) + ':' + p(n.getMinutes());
     log('Tanggal/jam diisi dari jam perangkat.');
+  }
+  const hasManual = $('lat').value.trim() && $('lon').value.trim();
+  if (meta.lat == null && !hasManual && camFixPromise) {
+    if (!camFix) log('\u23f3 Menunggu lokasi perangkat...');
+    const fx = await camFixPromise;
+    if (fx && Date.now() - fx.t <= 10 * 60 * 1000) {
+      $('lat').value = fx.lat.toFixed(6); $('lon').value = fx.lon.toFixed(6);
+      showGpsWarn(false);
+      log('\u{1F4CD} Koordinat dari GPS perangkat saat tombol kamera ditekan: ' + fx.lat.toFixed(6) + ', ' + fx.lon.toFixed(6) + ' (akurasi \u00b1' + Math.round(fx.acc) + ' m).');
+      if (fx.acc > 100) log('\u26a0\ufe0f Akurasi rendah (>100 m). Periksa lewat "Pilih di peta" bila perlu.');
+    } else if (fx) {
+      log('\u26a0\ufe0f Lokasi perangkat sudah lebih dari 10 menit, tidak dipakai. Gunakan "Pilih di peta".');
+    }
   }
 }
 
